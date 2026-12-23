@@ -24,7 +24,8 @@
 (() => {
   "use strict";
   const ZOOM = 1.14;                 // recorta bordes negros y la interfaz de YouTube
-  const CACHE = "npd-video-cache-v1";
+  const CACHE = "npd-video-cache-v2";
+  try { localStorage.removeItem("npd-video-cache-v1"); } catch (e) {}
   const NONE_RETRY_MS = 7 * 24 * 3600e3;
   const standalone = window.parent === window;
 
@@ -60,7 +61,7 @@
   function decode(s) { const t = document.createElement("textarea"); t.innerHTML = s; return t.value; }
 
   async function search(title, artist, apiKey) {
-    const q = `${firstArtist(artist)} ${cleanTitle(title)} video oficial`;
+    const q = `${firstArtist(artist)} ${cleanTitle(title)} official video`;
     const url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoSyndicated=true&maxResults=8"
       + "&q=" + encodeURIComponent(q) + "&key=" + encodeURIComponent(apiKey);
     const r = await fetch(url);
@@ -73,11 +74,13 @@
     const scored = (j.items || []).map((it, i) => {
       const t = norm(decode(it.snippet.title)), ch = norm(decode(it.snippet.channelTitle));
       let sc = 10 - i;                                                 // orden de YouTube
-      if (ta && t.includes(ta)) sc += 12;
+      const titleOk = ta && t.includes(ta);
+      if (titleOk) sc += 12;
       if (aa && (t.includes(aa) || ch.includes(aa))) sc += 8;
       if (/vevo/.test(ch) || (aa && ch.replace(/ /g, "").includes(aa.replace(/ /g, "")))) sc += 6;
       if (/official|oficial|video ?clip|music video/.test(t)) sc += 6;
-      const weak = /lyric|letra|audio|visuali[sz]er|karaoke|cover|reaction|reaccion|live|en vivo|slowed|reverb|8d|sped up|nightcore|tutorial|instrumental/.test(t);
+      const weak = !titleOk || / topic$/.test(ch) ||
+        /lyric|letra|audio|visuali[sz]er|karaoke|cover|reaction|reaccion|live|en vivo|slowed|reverb|8d|sped up|nightcore|tutorial|instrumental|remix/.test(t.replace(ta, ""));
       if (weak) sc -= 25;
       return { id: it.id.videoId, sc, weak };
     }).filter(x => x.id && x.sc > 0 && !x.weak).sort((a, b) => b.sc - a.sc);
@@ -104,8 +107,20 @@
   tag.src = "https://www.youtube.com/iframe_api";
   document.head.appendChild(tag);
 
+  let loadAt = 0, kicked = false;
+  setInterval(() => {
+    if (!player || !S.ready || !S.videoId || !player.getPlayerState) return;
+    let state; try { state = player.getPlayerState(); } catch (e) { return; }
+    if (state === 1) { if (S.status !== "playing") { tell("playing", { videoId: S.videoId }); syncNow(true); } return; }
+    if (!S.playing) return;
+    const waited = performance.now() - loadAt;
+    if ((state === -1 || state === 5 || state === 2) && waited > 3000 && !kicked) { kicked = true; try { player.mute(); player.playVideo(); } catch (e) {} }
+    if (state !== 1 && state !== 3 && waited > 10000) nextCandidate();
+  }, 1000);
+  window.__npd = { S, get player() { return player; } };
+
   function load(id) {
-    S.videoId = id;
+    S.videoId = id; loadAt = performance.now(); kicked = false;
     if (!player || !S.ready) return;
     const start = S.sync ? Math.max(0, Math.floor(songPos())) : 0;
     player.loadVideoById({ videoId: id, startSeconds: start });
