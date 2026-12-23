@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Now Playing Desktop · vídeo</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+  #wrap { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+  #wrap iframe, #player { width: 100%; height: 100%; border: 0; display: block; }
+  #info { position: fixed; left: 12px; bottom: 10px; font: 12px system-ui, sans-serif; color: #888; }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="player"></div></div>
+<div id="info"></div>
+<script>
+/*
+  Página auxiliar de "Now Playing Desktop" (fondo de Wallpaper Engine).
+  El fondo la carga en un iframe y le manda la canción que suena por postMessage.
+  Esta página busca el videoclip en YouTube y lo reproduce silenciado, a pantalla completa.
+  Está alojada en GitHub Pages porque YouTube no deja reproducir sus vídeos desde archivos locales.
+*/
+(() => {
+  "use strict";
+  const ZOOM = 1.14;                 // recorta bordes negros y la interfaz de YouTube
+  const CACHE = "npd-video-cache-v1";
+  const NONE_RETRY_MS = 7 * 24 * 3600e3;
+  const standalone = window.parent === window;
+
+  // ---------- encuadre tipo "cover" ----------
+  const wrap = document.getElementById("wrap");
+  function fit() {
+    const vw = innerWidth, vh = innerHeight;
+    const w = Math.max(vw, vh * 16 / 9) * ZOOM;
+    wrap.style.width = w + "px"; wrap.style.height = (w * 9 / 16) + "px";
+  }
+  addEventListener("resize", fit); fit();
+
+  // ---------- estado ----------
+  const S = {
+    key: null, title: "", artist: "", apiKey: "", sync: true,
+    playing: false, pos: 0, posAt: performance.now(),
+    candidates: [], ci: 0, videoId: null, ready: false, status: "idle"
+  };
+  let cache = {};
+  try { cache = JSON.parse(localStorage.getItem(CACHE) || "{}"); } catch (e) {}
+  const save = () => { try { localStorage.setItem(CACHE, JSON.stringify(cache)); } catch (e) {} };
+
+  function tell(status, extra) {
+    S.status = status;
+    if (!standalone) parent.postMessage(Object.assign({ type: "npd-video", status, key: S.key }, extra || {}), "*");
+    document.getElementById("info").textContent = standalone ? "Now Playing Desktop · " + status : "";
+  }
+
+  // ---------- búsqueda en YouTube ----------
+  const norm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+  const cleanTitle = s => String(s || "").replace(/\s*[\(\[](feat|ft|with|prod)[^\)\]]*[\)\]]/ig, "").replace(/\s+-\s+.*$/, "").trim();
+  const firstArtist = a => String(a || "").split(/\s*(?:,|&| x | y |feat\.?|ft\.?)\s*/i)[0].trim();
+  function decode(s) { const t = document.createElement("textarea"); t.innerHTML = s; return t.value; }
+
+  async function search(title, artist, apiKey) {
+    const q = `${firstArtist(artist)} ${cleanTitle(title)} video oficial`;
+    const url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoSyndicated=true&maxResults=8"
+      + "&q=" + encodeURIComponent(q) + "&key=" + encodeURIComponent(apiKey);
+    const r = await fetch(url);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const reason = (((j.error || {}).errors || [])[0] || {}).reason || r.status;
+      throw new Error(String(reason));
+    }
+    const ta = norm(cleanTitle(title)), aa = norm(firstArtist(artist));
+    const scored = (j.items || []).map((it, i) => {
+      const t = norm(decode(it.snippet.title)), ch = norm(decode(it.snippet.channelTitle));
+      let sc = 10 - i;                                                 // orden de YouTube
+      if (ta && t.includes(ta)) sc += 12;
+      if (aa && (t.includes(aa) || ch.includes(aa))) sc += 8;
+      if (/vevo/.test(ch) || (aa && ch.replace(/ /g, "").includes(aa.replace(/ /g, "")))) sc += 6;
+      if (/official|oficial|video ?clip|music video/.test(t)) sc += 6;
+      const weak = /lyric|letra|audio|visuali[sz]er|karaoke|cover|reaction|reaccion|live|en vivo|slowed|reverb|8d|sped up|nightcore|tutorial|instrumental/.test(t);
+      if (weak) sc -= 25;
+      return { id: it.id.videoId, sc, weak };
+    }).filter(x => x.id && x.sc > 0 && !x.weak).sort((a, b) => b.sc - a.sc);
+    return scored.map(x => x.id).slice(0, 4);
+  }
+
+  // ---------- reproductor ----------
+  let player = null;
+  window.onYouTubeIframeAPIReady = () => {
+    player = new YT.Player("player", {
+      width: "100%", height: "100%",
+      playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, modestbranding: 1, playsinline: 1, rel: 0, origin: location.origin },
+      events: {
+        onReady: () => { S.ready = true; player.mute(); if (S.videoId) load(S.videoId); tell("ready-player"); },
+        onStateChange: ev => {
+          if (ev.data === YT.PlayerState.PLAYING) { tell("playing", { videoId: S.videoId }); syncNow(true); }
+          if (ev.data === YT.PlayerState.ENDED) { player.seekTo(0, true); player.playVideo(); }
+        },
+        onError: () => nextCandidate()
+      }
+    });
+  };
+  const tag = document.createElement("script");
+  tag.src = "https://www.youtube.com/iframe_api";
+  document.head.appendChild(tag);
+
+  function load(id) {
+    S.videoId = id;
+    if (!player || !S.ready) return;
+    const start = S.sync ? Math.max(0, Math.floor(songPos())) : 0;
+    player.loadVideoById({ videoId: id, startSeconds: start });
+    player.mute();
+    if (!S.playing) setTimeout(() => { try { player.pauseVideo(); } catch (e) {} }, 800);
+  }
+  function stop() {
+    S.videoId = null;
+    try { player && player.stopVideo(); } catch (e) {}
+  }
+  function nextCandidate() {
+    S.ci++;
+    if (S.ci < S.candidates.length) { load(S.candidates[S.ci]); return; }
+    // ninguno se deja reproducir: recordarlo para no gastar búsquedas
+    if (S.key) { cache[S.key] = { none: true, at: Date.now() }; save(); }
+    stop(); tell("none");
+  }
+
+  // ---------- sincronía con la canción ----------
+  const songPos = () => S.pos + (S.playing ? (performance.now() - S.posAt) / 1000 : 0);
+  function syncNow(force) {
+    if (!player || !S.videoId || !S.sync) return;
+    try {
+      const d = player.getDuration() || 0;
+      if (!d) return;
+      let target = songPos();
+      if (target > d) target = target % d;
+      const cur = player.getCurrentTime() || 0;
+      if (force ? Math.abs(cur - target) > 1.2 : Math.abs(cur - target) > 2.5) player.seekTo(target, true);
+    } catch (e) {}
+  }
+  setInterval(() => syncNow(false), 5000);
+
+  // ---------- nueva canción ----------
+  async function onTrack(m) {
+    const changed = m.key !== S.key;
+    Object.assign(S, { key: m.key, title: m.title, artist: m.artist, apiKey: m.apiKey || S.apiKey, sync: m.sync !== false });
+    setState(m);
+    if (!changed) return;
+    S.candidates = []; S.ci = 0; stop();
+    if (!S.key) { tell("idle"); return; }
+    const hit = cache[S.key];
+    if (hit && hit.ids && hit.ids.length) { S.candidates = hit.ids; load(hit.ids[0]); tell("loading"); return; }
+    if (hit && hit.none && Date.now() - hit.at < NONE_RETRY_MS) { tell("none"); return; }
+    if (!S.apiKey) { tell("nokey"); return; }
+    if (cache.__quota && Date.now() < cache.__quota) { tell("quota"); return; }
+    tell("searching");
+    const key = S.key;
+    try {
+      const ids = await search(S.title, S.artist, S.apiKey);
+      if (key !== S.key) return;
+      if (!ids.length) { cache[key] = { none: true, at: Date.now() }; save(); tell("none"); return; }
+      cache[key] = { ids, at: Date.now() }; save();
+      S.candidates = ids; load(ids[0]); tell("loading");
+    } catch (e) {
+      if (key !== S.key) return;
+      const r = String(e.message);
+      if (/quota/i.test(r)) {
+        // la cuota se reinicia a medianoche hora del Pacífico; reintenta en unas horas
+        cache.__quota = Date.now() + 3 * 3600e3; save(); tell("quota");
+      } else if (/keyInvalid|Blocked|badRequest|400|API_KEY|forbidden|403/i.test(r)) tell("badkey", { reason: r });
+      else tell("error", { reason: r });
+    }
+  }
+  function setState(m) {
+    if (typeof m.pos === "number") { S.pos = m.pos; S.posAt = performance.now(); }
+    if (typeof m.playing === "boolean" && m.playing !== S.playing) {
+      S.playing = m.playing;
+      try { if (player && S.videoId) S.playing ? player.playVideo() : player.pauseVideo(); } catch (e) {}
+    }
+    if (typeof m.sync === "boolean") S.sync = m.sync;
+  }
+
+  addEventListener("message", ev => {
+    if (ev.source !== window.parent) return;
+    const m = ev.data;
+    if (!m || m.type !== "npd") return;
+    if (m.cmd === "track") onTrack(m);
+    else if (m.cmd === "state") { setState(m); syncNow(false); }
+    else if (m.cmd === "forget" && S.key) { delete cache[S.key]; save(); }
+  });
+
+  tell("ready");
+})();
+</script>
+</body>
+</html>
