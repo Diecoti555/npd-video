@@ -24,8 +24,8 @@
 (() => {
   "use strict";
   const ZOOM = 1.14;                 // recorta bordes negros y la interfaz de YouTube
-  const CACHE = "npd-video-cache-v2";
-  try { localStorage.removeItem("npd-video-cache-v1"); } catch (e) {}
+  const CACHE = "npd-video-cache-v3";
+  try { localStorage.removeItem("npd-video-cache-v1"); localStorage.removeItem("npd-video-cache-v2"); } catch (e) {}
   const NONE_RETRY_MS = 7 * 24 * 3600e3;
   const standalone = window.parent === window;
 
@@ -82,6 +82,10 @@
       const weak = !titleOk || / topic$/.test(ch) ||
         /lyric|letra|audio|visuali[sz]er|karaoke|cover|reaction|reaccion|live|en vivo|slowed|reverb|8d|sped up|nightcore|tutorial|instrumental|remix/.test(t.replace(ta, ""));
       if (weak) sc -= 25;
+      // solo vídeos "de verdad": del canal del artista / VEVO, o con "official video", "videoclip"...
+      const artistCh = /vevo/.test(ch) || (aa && ch.replace(/ /g, "").includes(aa.replace(/ /g, "")));
+      const officialTitle = /official|oficial|video ?clip|music video|\bmv\b|\bvideo\b/.test(t);
+      if (!artistCh && !officialTitle) return { id: it.id.videoId, sc: 0, weak: true };
       return { id: it.id.videoId, sc, weak };
     }).filter(x => x.id && x.sc > 0 && !x.weak).sort((a, b) => b.sc - a.sc);
     return scored.map(x => x.id).slice(0, 4);
