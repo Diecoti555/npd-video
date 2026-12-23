@@ -521,6 +521,23 @@ body.focus #idle { animation-duration: 60s; }
   for (let i = 0; i < NB; i++) $("viz").appendChild(document.createElement("i"));
   const bars = [...$("viz").children];
   let audioOn = true, bassSm = 0, gotAudio = false, bassAvg = 0, kickSm = 0, energy = 0;
+  // Audio desde el programita de los controles, cuando Wallpaper Engine no lo da (fondo abierto desde URL)
+  let lastWEAudio = 0;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  (async function pollAudio() {
+    while (true) {
+      const want = body.classList.contains("ctl") && audioOn && st.playing && !st.stopped && !focus.on &&
+                   performance.now() - lastWEAudio > 2000 && !document.hidden;
+      if (!want) { await sleep(500); continue; }
+      const t0 = performance.now();
+      try {
+        const r = await fetch("http://127.0.0.1:39517/audio?t=" + Date.now(), { cache: "no-store" });
+        const a = await r.json();
+        if (Array.isArray(a) && a.length === 128) onAudio(a);
+      } catch (e) { await sleep(2000); }
+      await sleep(Math.max(0, 33 - (performance.now() - t0)));
+    }
+  })();
   function onAudio(a) {
     if (!audioOn) return;
     gotAudio = true;
@@ -879,7 +896,7 @@ body.focus #idle { animation-duration: 60s; }
   })();
 
   // ---------------- Videoclip de fondo (página en GitHub Pages) ----------------
-  const vid = { on: true, url: "video.html", apiKey: "", sync: true, frame: null, ready: false, lastSentKey: undefined, hintT: 0 };
+  const vid = { on: true, url: "video.html", apiKey: "", sync: true, frame: null, ready: false, lastSentKey: undefined, hintT: 0, zoom: 1.34 };
   function vidWanted() { return vid.on && !!vid.url; }
   const VD = { "frame": "creando página", "ready": "página lista", "ready-player": "reproductor listo", "searching": "buscando vídeo…", "loading": "cargando vídeo…", "playing": "vídeo sonando ✓", "none": "esta canción no tiene vídeo que se pueda ver", "nokey": "falta la clave", "badkey": "clave rechazada", "quota": "cupo diario agotado", "error": "error", "idle": "sin canción" };
   function vdbg(s, extra) { $("vdbg").textContent = "Vídeo: " + (VD[s] || s) + (extra ? " (" + extra + ")" : ""); }
@@ -910,9 +927,9 @@ body.focus #idle { animation-duration: 60s; }
     const k = vidActiveKey();
     if (k !== vid.lastSentKey) body.classList.remove("video-on");
     vid.lastSentKey = k;
-    vidSend({ cmd: "track", key: k, title: st.title, artist: st.artist, apiKey: vid.apiKey, sync: vid.sync, pos: curPos(), playing: st.playing && !focus.on });
+    vidSend({ cmd: "track", key: k, title: st.title, artist: st.artist, apiKey: vid.apiKey, sync: vid.sync, zoom: vid.zoom, pos: curPos(), playing: st.playing && !focus.on });
   }
-  function vidState() { vidSend({ cmd: "state", pos: curPos(), playing: st.playing && !focus.on, sync: vid.sync }); }
+  function vidState() { vidSend({ cmd: "state", pos: curPos(), playing: st.playing && !focus.on, sync: vid.sync, zoom: vid.zoom }); }
   function vidHint(text) {
     const h = $("hint"); h.innerHTML = text; h.classList.add("show");
     clearTimeout(vid.hintT); vid.hintT = setTimeout(() => { if (st.mediaEnabled !== false) h.classList.remove("show"); }, 9000);
@@ -988,6 +1005,7 @@ body.focus #idle { animation-duration: 60s; }
       if (p.videobg) vid.on = !!p.videobg.value;
       if (p.ytkey) vid.apiKey = String(p.ytkey.value || "").trim();
       if (p.videosync) vid.sync = !!p.videosync.value;
+      if (p.videozoom) { vid.zoom = Math.max(1, num(p.videozoom, 134) / 100); vidState(); }
       if (p.videoblur) root.setProperty("--vblur", num(p.videoblur, 0) + "px");
       if (p.videodebug) body.classList.toggle("no-vdbg", !p.videodebug.value);
       if (p.videourl) vid.url = String(p.videourl.value || "").trim();
@@ -1010,7 +1028,7 @@ body.focus #idle { animation-duration: 60s; }
       if (window.wallpaperRegisterMediaThumbnailListener) window.wallpaperRegisterMediaThumbnailListener(onThumbnail);
       if (window.wallpaperRegisterMediaPlaybackListener) window.wallpaperRegisterMediaPlaybackListener(onPlayback);
       if (window.wallpaperRegisterMediaTimelineListener) window.wallpaperRegisterMediaTimelineListener(onTimeline);
-      if (window.wallpaperRegisterAudioListener) window.wallpaperRegisterAudioListener(onAudio);
+      if (window.wallpaperRegisterAudioListener) window.wallpaperRegisterAudioListener(a => { lastWEAudio = performance.now(); onAudio(a); });
     } catch (e) { console.error(e); }
     return ok;
   }
@@ -1021,7 +1039,7 @@ body.focus #idle { animation-duration: 60s; }
     uiscale: 100, verticaloffset: 0, bgblur: 20, bgdim: 15, edgeglow: true, audioreact: true,
     showcarousel: true, historycount: 4, showlyrics: true, lyricsoffset: 5, lyricssize: 100,
     beatpulse: true, particles: 40, focusmode: true, focusminutes: 5, bigviz: "wave", bigvizgain: 100,
-    videobg: true, ytkey: "", videosync: true, videoblur: 0, videodebug: true, videourl: "video.html"
+    videobg: true, ytkey: "", videosync: true, videoblur: 0, videodebug: false, videozoom: 134, videourl: "video.html"
   };
   function applyDefaults() {
     const qs = new URLSearchParams(location.search), props = {};

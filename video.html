@@ -23,7 +23,7 @@
 */
 (() => {
   "use strict";
-  const ZOOM = 1.14;                 // recorta bordes negros y la interfaz de YouTube
+  let ZOOM = 1.34;                 // recorta bordes negros y la interfaz de YouTube
   const CACHE = "npd-video-cache-v3";
   try { localStorage.removeItem("npd-video-cache-v1"); localStorage.removeItem("npd-video-cache-v2"); } catch (e) {}
   const NONE_RETRY_MS = 7 * 24 * 3600e3;
@@ -196,6 +196,7 @@
       try { if (player && S.videoId) S.playing ? player.playVideo() : player.pauseVideo(); } catch (e) {}
     }
     if (typeof m.sync === "boolean") S.sync = m.sync;
+    if (typeof m.zoom === "number" && m.zoom !== ZOOM) { ZOOM = m.zoom; fit(); }
   }
 
   addEventListener("message", ev => {
